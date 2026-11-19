@@ -1,0 +1,128 @@
+{
+  "checked_at_utc": "2026-11-16T13:53:10.534649+00:00",
+  "planned_ablations": [
+    [
+      "adaptive enhancement",
+      "P_single",
+      "P_single_enh",
+      "image"
+    ],
+    [
+      "conformal calibration",
+      "B3_quality_aware",
+      "A_quality_conformal",
+      "image"
+    ],
+    [
+      "uncertainty-gated decisions",
+      "A_quality_conformal",
+      "P_single",
+      "image"
+    ],
+    [
+      "multi-frame evidence",
+      "P_single_first_frame",
+      "P_multi",
+      "sequence"
+    ],
+    [
+      "all proposed components vs Baseline 1",
+      "B1_fixed_threshold",
+      "P_single_enh",
+      "image"
+    ]
+  ],
+  "planned_conditions": [
+    {
+      "kind": "original",
+      "level": 0.0,
+      "name": "original"
+    },
+    {
+      "kind": "blur",
+      "level": 2.0,
+      "name": "blur_sigma2"
+    },
+    {
+      "kind": "blur",
+      "level": 4.0,
+      "name": "blur_sigma4"
+    },
+    {
+      "kind": "dark",
+      "level": 0.4,
+      "name": "dark_0.4"
+    },
+    {
+      "kind": "dark",
+      "level": 0.2,
+      "name": "dark_0.2"
+    },
+    {
+      "kind": "overexposed",
+      "level": 1.8,
+      "name": "overexposed_1.8"
+    },
+    {
+      "kind": "overexposed",
+      "level": 2.5,
+      "name": "overexposed_2.5"
+    },
+    {
+      "kind": "low_contrast",
+      "level": 0.4,
+      "name": "low_contrast_0.4"
+    },
+    {
+      "kind": "low_contrast",
+      "level": 0.2,
+      "name": "low_contrast_0.2"
+    },
+    {
+      "kind": "lowres",
+      "level": 0.5,
+      "name": "lowres_0.5"
+    },
+    {
+      "kind": "lowres",
+      "level": 0.25,
+      "name": "lowres_0.25"
+    },
+    {
+      "kind": "noise",
+      "level": 15.0,
+      "name": "noise_sigma15"
+    },
+    {
+      "kind": "noise",
+      "level": 30.0,
+      "name": "noise_sigma30"
+    }
+  ],
+  "planned_experiment": {
+    "bootstrap_samples": "1000",
+    "calibration_identity_fraction": "0.3",
+    "calibration_images_per_identity": "1",
+    "conditions": "None",
+    "conformal_mode": "pooled",
+    "dataset_root": "C:\\Users\\Sandhya\\biometric_project\\data\\experiment_dataset",
+    "enroll_images_per_identity": "1",
+    "fixed_threshold": "0.5",
+    "gallery_identity_fraction": "0.4",
+    "max_identities": "None",
+    "max_probe_images_per_identity": "None",
+    "seed": "42"
+  },
+  "planned_methods": {
+    "A_quality_conformal": "Ablation: B3 + conformal p-value, binary decision (no gating)",
+    "B1_fixed_threshold": "Baseline 1: FaceNet nearest identity with a fixed cosine threshold",
+    "B2_open_set": "Baseline 2: open-set recognition without conformal calibration",
+    "B3_quality_aware": "Baseline 3: quality-aware open-set recognition without the gated decision engine",
+    "PROPOSED": "Proposed: open-set + conformal + gated decisions + enhancement + sequential evidence",
+    "P_multi": "Gated decision engine + conformal + sequential evidence, no enhancement",
+    "P_single": "Gated decision engine + conformal, single frame, no enhancement",
+    "P_single_enh": "Gated decision engine + conformal + adaptive enhancement, single frame"
+  },
+  "reason": "Dataset folder not found: C:\\Users\\Sandhya\\biometric_project\\data\\experiment_dataset",
+  "status": "PENDING: no documented, consented dataset was available, so no experiment was run."
+}

@@ -1,0 +1,17 @@
+# Local-only Streamlit settings for this research prototype.
+
+[browser]
+# Streamlit collects anonymous usage statistics by default. Turned off: nothing leaves this laptop.
+gatherUsageStats = false
+
+[server]
+# Listen on this computer only, so other devices on the network cannot open the app.
+address = "localhost"
+# Upload limit in MB (the app also checks size, type and pixel count itself).
+maxUploadSize = 10
+enableXsrfProtection = true
+
+[theme]
+base = "light"
+primaryColor = "#1f4e79"
+font = "sans serif"
