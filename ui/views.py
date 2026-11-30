@@ -16,13 +16,14 @@ from modules.resource_monitor import ResourcePolicy, device_info
 from ui import components as C
 from ui import services as S
 
-PAGES = ["Home", "Face enrollment", "Face recognition", "Calibration", "Decision explanation",
+PAGES = ["Home", "Face enrollment", "Face recognition", "AI Face Restoration", "Calibration", "Decision explanation",
          "Resource monitoring", "Decision history", "Local data and privacy"]
 
 # Session keys that may hold image data, embeddings or results derived from them.
 MEMORY_KEYS = ("enroll_upload", "enroll_upload_sig", "enroll_upload_error", "enroll_preview", "enroll_outcome",
                "rec_upload", "rec_upload_sig", "rec_upload_error", "rec_report", "rec_report_key",
                "seq_uploads", "seq_upload_errors", "seq_result",
+               "rst_upload", "rst_upload_sig", "rst_upload_error", "rst_result", "rst_key",
                "cal_uploads", "cal_upload_errors", "cal_pending", "cal_last", "cal_separation")
 
 
@@ -535,10 +536,149 @@ def render_local_data() -> None:
             st.error(str(exc))
 
 
+# ============================================================ AI restoration
+def _png_bytes(rgb) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(rgb).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _side_by_side(a, b):
+    """Original and restored next to each other at the restored size (display and download only)."""
+    import numpy as np
+    from PIL import Image
+
+    h, w = b.shape[:2]
+    left = np.asarray(Image.fromarray(a).resize((w, h), Image.BICUBIC))
+    return np.hstack([left, b])
+
+
+def _fmt_num(v, d=1) -> str:
+    return "not available" if v is None else f"{v:.{d}f}"
+
+
+def _render_restoration_results(cmp: "S.RestorationComparison", upload) -> None:
+    if cmp.error:
+        st.error(f"Restoration did not succeed: {cmp.error}")
+        st.caption("No restored image is shown because none was produced.")
+        return
+    rr = cmp.restoration
+    st.warning(rr.limitation)
+    for n in rr.notes:
+        st.info(n)
+
+    st.markdown("### Before and after")
+    c1, c2 = st.columns(2)
+    c1.image(upload.rgb, caption=f"Original (unchanged), {rr.original_size[0]} x {rr.original_size[1]} px", width="stretch")
+    c2.image(rr.restored, caption=f"AI-restored, {rr.restored_size[0]} x {rr.restored_size[1]} px", width="stretch")
+    st.markdown("**Side-by-side comparison**")
+    side = _side_by_side(upload.rgb, rr.restored)
+    st.image(side, caption="Left: original (resized only for display). Right: AI-restored.", width="stretch")
+    d1, d2 = st.columns(2)
+    d1.download_button("Download restored image (PNG)", _png_bytes(rr.restored), file_name="restored_face.png",
+                       mime="image/png", key="rst_dl")
+    d2.download_button("Download side-by-side (PNG)", _png_bytes(side), file_name="comparison.png",
+                       mime="image/png", key="rst_dl_cmp")
+    if rr.original_face is not None and rr.restored_face_crop is not None:
+        f1, f2 = st.columns(2)
+        f1.image(rr.original_face, caption="Original face crop", width=240)
+        f2.image(rr.restored_face_crop, caption="Restored face crop", width=240)
+
+    st.markdown("### Measurements (face crop)")
+    qb, qa = rr.quality_before, rr.quality_after
+    def row(name, fb, fa):
+        return {"measurement": name, "original": fb, "restored": fa}
+    rows = [
+        row("Image resolution (px)", f"{rr.original_size[0]} x {rr.original_size[1]}", f"{rr.restored_size[0]} x {rr.restored_size[1]}"),
+        row("Face crop resolution (px)", f"{qb.width} x {qb.height}" if qb else "n/a", f"{qa.width} x {qa.height}" if qa else "n/a"),
+        row("Blur: Laplacian variance (higher = sharper)", _fmt_num(qb.blur_score if qb else None), _fmt_num(qa.blur_score if qa else None)),
+        row("Brightness (0-255)", _fmt_num(qb.brightness if qb else None), _fmt_num(qa.brightness if qa else None)),
+        row("Contrast (grey-level std)", _fmt_num(qb.contrast if qb else None), _fmt_num(qa.contrast if qa else None)),
+        row("Quality category (heuristic)", qb.category if qb else "n/a", qa.category if qa else "n/a"),
+    ]
+    st.dataframe(rows, hide_index=True)
+    st.caption("A higher blur score means more edge energy. GFPGAN can raise it by generating texture, so it does not "
+               "prove that real detail was recovered.")
+
+    st.markdown("### Processing and resources")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Restoration time", f"{rr.processing_ms:.0f} ms")
+    m2.metric("Model inference", f"{rr.model_ms:.0f} ms")
+    m3.metric("Process CPU", "n/a" if rr.cpu_percent is None else f"{rr.cpu_percent:.0f} % (100 = 1 core)")
+    m4.metric("Memory change", "n/a" if rr.memory_delta_mb is None else f"{rr.memory_delta_mb:+.0f} MB")
+    st.caption(f"Execution provider: {rr.provider}. "
+               + (f"Model load took {rr.model_load_ms:.0f} ms (first use only). " if rr.model_load_ms else "")
+               + (f"Process memory now {rr.memory_rss_mb:.0f} MB. " if rr.memory_rss_mb else "")
+               + "Energy use is not measured.")
+
+    st.markdown("### Recognition comparison")
+    st.error("Restored facial details are generated by AI and are never proof of identity. Only the decision for the "
+             "ORIGINAL image can grant an identity. The restored result is shown for comparison only.")
+    if cmp.embedding_similarity is not None:
+        st.caption(f"FaceNet similarity between the original and the restored face: {cmp.embedding_similarity:.3f}. "
+                   "A low value means restoration changed how the face looks to the recognition model.")
+    for n in cmp.notes:
+        st.warning(n)
+    r1, r2 = st.columns(2)
+    with r1:
+        st.markdown("#### Original image")
+        if cmp.original is not None:
+            C.candidate_scores(cmp.original.open_set)
+            C.decision_card(cmp.original.decision, "Decision (original image)", show_trace=False)
+    with r2:
+        st.markdown("#### Restored image (advisory only)")
+        if cmp.restored is not None:
+            C.candidate_scores(cmp.restored.open_set)
+            C.decision_card(cmp.restored.decision, "Decision (restored image, cannot grant identity)", show_trace=False)
+            st.caption("The decision engine treats the restored image as processed evidence, so it does not use "
+                       "the conformal p-value calibrated on original images and cannot ACCEPT from it.")
+        else:
+            st.info("No recognition result for the restored image.")
+
+
+def render_restoration() -> None:
+    from modules import face_restoration as FR
+
+    st.title("AI Face Restoration")
+    C.prototype_banner()
+    st.markdown("Uses a pretrained **GFPGAN v1.4** model to improve blurry, low-resolution, noisy or compressed faces. "
+                "The original image is never changed or stored.")
+    if not FR.model_available():
+        st.error(FR.setup_instructions())
+    file = _uploader("Face image", "rst")
+    _sync_single(file, "rst_upload", dependents=("rst_result", "rst_key"))
+    if st.session_state.get("rst_upload_error"):
+        st.error(f"Upload rejected: {st.session_state['rst_upload_error']}")
+    upload = st.session_state.get("rst_upload")
+    if upload is None:
+        st.caption("Upload a face image to begin.")
+        C.privacy_footer()
+        return
+    st.image(upload.rgb, caption=f"Original preview, {upload.width} x {upload.height} px", width=320)
+    mode = st.radio("Conformal calibration set", [POOLED, QUALITY], horizontal=True, key="rst_mode",
+                    format_func=lambda m: "pooled (all samples)" if m == POOLED else "same quality category only")
+    key = (upload.sha256, mode)
+    if st.button("Restore image", key="rst_run", type="primary", disabled=not FR.model_available()):
+        with st.status("Restoring: detect face, assess quality, restore, compare recognition", expanded=False) as box:
+            result = S.restoration_comparison(upload, conformal_mode=mode)
+            box.update(label="Restoration failed" if result.error else "Restoration complete",
+                       state="error" if result.error else "complete")
+        st.session_state["rst_result"], st.session_state["rst_key"] = result, key
+    result = st.session_state.get("rst_result")
+    if result is not None and st.session_state.get("rst_key") == key:
+        _render_restoration_results(result, upload)
+    C.privacy_footer()
+
+
 RENDERERS = {
     "Home": render_home,
     "Face enrollment": render_enrollment,
     "Face recognition": render_recognition,
+    "AI Face Restoration": render_restoration,
     "Calibration": render_calibration,
     "Decision explanation": render_explanation,
     "Resource monitoring": render_resources,

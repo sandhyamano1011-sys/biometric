@@ -4,3 +4,5 @@ venv/
 *.pyc
 .env
 .streamlit/secrets.toml
+
+models/restoration/*.onnx

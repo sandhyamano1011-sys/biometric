@@ -20,3 +20,6 @@ pyarrow>=14,<20       # used by Streamlit tables; pyarrow 20+ wheels require num
 
 # Step 12: experiment plots (tested with 3.9.4; kept below 3.10 alongside numpy<2)
 matplotlib>=3.7,<3.10
+
+# AI face restoration (GFPGAN v1.4 ONNX). Weights: python -m modules.face_restoration --download
+onnxruntime>=1.17,<1.24   # CPU build; onnxruntime-gpu would enable CUDA

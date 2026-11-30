@@ -790,3 +790,118 @@ def move_to_trash(item: str, confirm_text: str, paths: Optional[DataPaths] = Non
 
 def energy_status() -> Dict[str, Any]:
     return {"status": ENERGY_UNAVAILABLE, "note": ENERGY_NOTE}
+
+
+# ============================================================ AI restoration
+@dataclass
+class RestorationComparison:
+    """Restoration result plus recognition on the original and the restored image.
+
+    The decision for the ORIGINAL image is the only one that can grant an identity. The restored
+    image is analysed as evidence from a processed image (like an enhanced one): the decision engine
+    then refuses to use a p-value calibrated on original images, so ACCEPT is not reachable from it.
+    """
+
+    restoration: Any = None                     # modules.face_restoration.RestorationResult
+    original: Optional[EvidenceSet] = None
+    restored: Optional[EvidenceSet] = None
+    original_report: Optional[RecognitionReport] = None
+    embedding_similarity: Optional[float] = None  # cosine(original face, restored face)
+    notes: List[str] = field(default_factory=list)
+    error: Optional[str] = None
+
+
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def restoration_comparison(upload: UploadedImage, face_index: Optional[int] = None, conformal_mode: str = POOLED,
+                           paths: Optional[DataPaths] = None) -> RestorationComparison:
+    """Restore one uploaded face and compare recognition before and after. Never raises for bad input.
+
+    Nothing is written to disk and no decision is logged. The original upload is not modified.
+    """
+    from modules import face_restoration as FR
+    from modules.face_recognition import cosine_similarity
+
+    paths = paths or get_paths()
+    out = RestorationComparison()
+    try:
+        model, detector = get_models()
+    except ModelUnavailable as exc:
+        out.error = str(exc)
+        return out
+
+    before_hash = hashlib.sha256(upload.rgb.tobytes()).hexdigest()
+    out.restoration = rr = FR.restore_face_image(upload.rgb, face_index=face_index, detector=detector)
+    if hashlib.sha256(upload.rgb.tobytes()).hexdigest() != before_hash:  # defensive; must never happen
+        out.error = "Internal error: the original image was modified."
+        return out
+    if not rr.ok:
+        out.error = rr.error
+        return out
+
+    # ---- original image: the normal, fully calibrated pipeline
+    out.original_report = orig_rep = analyze_image(upload, face_index=rr.face_index, enhance=False,
+                                                   conformal_mode=conformal_mode, log=False, paths=paths)
+    out.original = orig_rep.original
+    if orig_rep.error:
+        out.notes.append(f"Recognition on the original image failed: {orig_rep.error}")
+
+    # ---- restored image: advisory evidence only
+    status = calibration_status(paths)
+    try:
+        db: Optional[EnrollmentDB] = load_enrollment(paths.enrollment)
+    except EnrollmentError as exc:
+        db = None
+        out.notes.append(f"No usable enrollment gallery: {exc}")
+    try:
+        det = detect_faces(rr.restored, detector=detector)
+        if not det.ok or det.num_faces == 0:
+            out.notes.append("No face was detected in the restored image, so it cannot be compared for recognition.")
+            return out
+        scale = rr.upscale_factor
+        ref_box = tuple(v * scale for v in orig_rep.faces[rr.face_index].box) if orig_rep.faces and orig_rep.face_index is not None else None
+        if ref_box is None:
+            idx = int(np.argmax([f.confidence for f in det.faces]))
+        else:
+            ious = [_iou(f.box, ref_box) for f in det.faces]
+            idx = int(np.argmax(ious))
+            if ious[idx] < 0.3:
+                out.notes.append("The face found in the restored image does not overlap the original face, "
+                                 "so recognition results are not compared.")
+                return out
+        face = det.faces[idx]
+        pil = load_image(rr.restored)
+        vec = embed_crops(np.stack([crop_face(pil, face)]), model=model)[0]
+        crop = crop_face_region(pil, face)
+        quality = assess_image_quality(crop, color_order="RGB") if crop is not None else None
+        cat = quality.category if quality is not None and quality.ok else None
+        os_res = (recognize_embedding(vec, enrollment=db, quality_category=cat) if db is not None
+                  else recognize_embedding(vec, enrollment_path=paths.enrollment, quality_category=cat))
+        conf = status.calibration.evaluate_embedding(vec, db, conformal_mode, cat) if status.usable and db is not None else None
+        dec = decide(DecisionInput(open_set=os_res, conformal=conf, quality=quality, evidence_from_enhanced_image=True,
+                                   calibration_built_on_enhanced=status.built_on_enhanced,
+                                   retry=RetryState(1, 0)), None, None)
+        out.restored = EvidenceSet("restored", os_res, conf, dec, quality)
+        # how far the restored face moved away from the original in FaceNet space
+        if rr.original_face is not None:
+            vec0 = _embed_crop(rr.original_face, model)
+            out.embedding_similarity = float(cosine_similarity(vec0, vec))
+    except Exception as exc:  # report, never hide
+        out.notes.append(f"Recognition on the restored image failed: {type(exc).__name__}: {exc}")
+        return out
+
+    if out.original is not None and out.restored is not None:
+        o, r = out.original.open_set, out.restored.open_set
+        if r.best_score is not None and o.best_score is not None and r.best_score > o.best_score:
+            out.notes.append("The restored face scores higher similarity than the original. This is NOT evidence "
+                             "of a better match: the model may have generated detail that resembles the gallery.")
+        if r.best_candidate != o.best_candidate:
+            out.notes.append("The restored image points to a different best candidate than the original. "
+                             "Treat the result as unreliable.")
+    return out
