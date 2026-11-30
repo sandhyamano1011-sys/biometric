@@ -12,6 +12,9 @@ maxUploadSize = 10
 enableXsrfProtection = true
 
 [theme]
-base = "light"
-primaryColor = "#1f4e79"
+base = "dark"
+primaryColor = "#8b5cf6"
+backgroundColor = "#0b1020"
+secondaryBackgroundColor = "#121935"
+textColor = "#e8ebf8"
 font = "sans serif"

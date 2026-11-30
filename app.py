@@ -24,15 +24,16 @@ def _running_in_streamlit() -> bool:
 def main() -> None:
     import streamlit as st
 
-    from ui import views
+    from ui import theme, views
 
-    st.set_page_config(page_title="Uncertainty-gated face recognition (research prototype)", page_icon="🛡️",
+    st.set_page_config(page_title="Uncertainty-gated face recognition (research prototype)", page_icon="\U0001F9E0",
                        layout="wide", initial_sidebar_state="expanded")
     logging.basicConfig(level=config.LOGGING["level"])
 
+    theme.inject_css()
     with st.sidebar:
-        st.markdown("### Navigation")
-        page = st.radio("Go to", views.PAGES, key="nav", label_visibility="collapsed")
+        theme.sidebar_brand()
+        page = st.radio("Go to", views.PAGES, key="nav", label_visibility="collapsed", format_func=theme.nav_label)
         st.divider()
         if st.button("Clear uploaded images from memory", key="sidebar_clear"):
             views.clear_memory()

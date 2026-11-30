@@ -143,7 +143,7 @@ def test_app_starts_and_shows_the_prototype_notice(paths):
     no_problems(at)
     assert at.title[0].value.startswith("Conformal Risk-Calibrated")
     assert any("Research prototype, not a production biometric security system" in i.value for i in at.info)
-    assert list(at.sidebar.radio(key="nav").options) == V.PAGES
+    # the sidebar shows friendly labels; the radio values (page names) are unchanged\n    from ui import theme\n    assert list(at.sidebar.radio(key="nav").options) == [theme.nav_label(p) for p in V.PAGES]
     assert not at.error
 
 

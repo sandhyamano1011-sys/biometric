@@ -15,6 +15,7 @@ from modules.decision_engine import ACCEPT, CAPTURE_ANOTHER_FRAME, ENHANCE_AND_R
 from modules.resource_monitor import ResourcePolicy, device_info
 from ui import components as C
 from ui import services as S
+from ui import theme as T
 
 PAGES = ["Home", "Face enrollment", "Face recognition", "AI Face Restoration", "Calibration", "Decision explanation",
          "Resource monitoring", "Decision history", "Local data and privacy"]
@@ -561,50 +562,110 @@ def _fmt_num(v, d=1) -> str:
     return "not available" if v is None else f"{v:.{d}f}"
 
 
-def _render_restoration_results(cmp: "S.RestorationComparison", upload) -> None:
-    if cmp.error:
-        st.error(f"Restoration did not succeed: {cmp.error}")
-        st.caption("No restored image is shown because none was produced.")
-        return
-    rr = cmp.restoration
-    st.warning(rr.limitation)
-    for n in rr.notes:
-        st.info(n)
+_OPEN_SET_TEXT = {
+    "KNOWN_CANDIDATE": "Known candidate (provisional)",
+    "UNKNOWN_CANDIDATE": "Unknown person (provisional)",
+    "INSUFFICIENT_DATA": "Insufficient data",
+}
+_RST_KEYS = ("rst_upload", "rst_upload_sig", "rst_upload_error", "rst_result", "rst_key", "rst_detect")
 
-    st.markdown("### Before and after")
-    c1, c2 = st.columns(2)
-    c1.image(upload.rgb, caption=f"Original (unchanged), {rr.original_size[0]} x {rr.original_size[1]} px", width="stretch")
-    c2.image(rr.restored, caption=f"AI-restored, {rr.restored_size[0]} x {rr.restored_size[1]} px", width="stretch")
-    st.markdown("**Side-by-side comparison**")
-    side = _side_by_side(upload.rgb, rr.restored)
-    st.image(side, caption="Left: original (resized only for display). Right: AI-restored.", width="stretch")
-    d1, d2 = st.columns(2)
-    d1.download_button("Download restored image (PNG)", _png_bytes(rr.restored), file_name="restored_face.png",
-                       mime="image/png", key="rst_dl")
-    d2.download_button("Download side-by-side (PNG)", _png_bytes(side), file_name="comparison.png",
-                       mime="image/png", key="rst_dl_cmp")
-    if rr.original_face is not None and rr.restored_face_crop is not None:
-        f1, f2 = st.columns(2)
-        f1.image(rr.original_face, caption="Original face crop", width=240)
-        f2.image(rr.restored_face_crop, caption="Restored face crop", width=240)
 
-    st.markdown("### Measurements (face crop)")
+def _num(v, d=3) -> str:
+    return "not available" if v is None else f"{v:.{d}f}"
+
+
+def _rst_uploader():
+    """Same validation path as every other page (`_sync_single`); only the widget is restyled and resettable."""
+    nonce = (st.session_state.setdefault("uploader_nonce", 0), st.session_state.setdefault("rst_nonce", 0))
+    return st.file_uploader(
+        "Drag and drop a face image here, or browse", type=list(config.UI["allowed_extensions"]),
+        key=f"rst_widget_{nonce[0]}_{nonce[1]}",
+        help=f"JPG, JPEG or PNG, up to {config.UI['max_upload_mb']} MB. Kept in memory only.")
+
+
+def _rst_reset() -> None:
+    for k in _RST_KEYS:
+        st.session_state.pop(k, None)
+    st.session_state["rst_nonce"] = st.session_state.get("rst_nonce", 0) + 1
+
+
+def _rst_steps(upload, result, detect, running: bool = False) -> list:
+    """Pipeline status derived only from what the backend has actually returned."""
+    rr = result.restoration if result is not None else None
+    uploaded = ("Image uploaded", "done", f"{upload.width} x {upload.height} px") if upload else ("Image uploaded", "pending", "waiting for upload")
+    if rr is not None and rr.faces_found > 0:
+        face = ("Face detected", "done", f"{rr.faces_found} face(s) found")
+    elif rr is not None and rr.faces_found == 0 and not rr.ok:
+        face = ("Face detected", "fail", "no face found")
+    elif detect is not None and detect[0] == (upload.sha256 if upload else None):
+        n, err = detect[1], detect[2]
+        face = ("Face detected", "fail", err or "no face found") if err or n == 0 else ("Face detected", "done", f"{n} face(s) found")
+    else:
+        face = ("Face detected", "pending", "not run yet")
+    quality = (("Quality analyzed", "done", "face crop assessed") if rr is not None and rr.ok and rr.quality_before is not None
+               else ("Quality analyzed", "pending", "not run yet"))
+    if rr is not None and rr.ok:
+        proc = ("AI restoration processing", "done", f"{rr.processing_ms:.0f} ms" if rr.processing_ms is not None else "finished")
+    elif result is not None and result.error:
+        proc = ("AI restoration processing", "fail", "did not succeed")
+    elif running:
+        proc = ("AI restoration processing", "run", "running")
+    else:
+        proc = ("AI restoration processing", "pending", "not run yet")
+    done = (("Restoration completed", "done", "restored image ready") if result is not None and not result.error
+            else ("Restoration completed", "fail", "not completed") if result is not None
+            else ("Restoration completed", "pending", "not completed"))
+    return [uploaded, face, quality, proc, done]
+
+
+def _rst_comparison(upload, result) -> None:
+    ratio = upload.width / upload.height
+    left, mid, right = st.columns([10, 1.4, 10], vertical_alignment="center")
+    with left.container(border=True):
+        st.markdown(T.card_open("Original image") + "</div>", unsafe_allow_html=True)
+        st.image(upload.rgb, width="stretch")
+        st.caption(f"Resolution: {upload.width} x {upload.height} px (unchanged)")
+    mid.markdown("<div class='arrow'><span>&rarr;</span></div>", unsafe_allow_html=True)
+    with right.container(border=True):
+        st.markdown(T.card_open("AI restored image") + "</div>", unsafe_allow_html=True)
+        rr = result.restoration if result is not None and not result.error else None
+        if rr is not None:
+            st.image(rr.restored, width="stretch")
+            st.caption(f"Resolution: {rr.restored_size[0]} x {rr.restored_size[1]} px")
+        elif result is not None:
+            st.markdown(T.image_frame_empty("Restoration did not produce an image.", ratio, "&#9888;"), unsafe_allow_html=True)
+            st.caption("No restored image because none was produced.")
+        else:
+            st.markdown(T.image_frame_empty("Press Enhance Image to produce the restored image.", ratio), unsafe_allow_html=True)
+            st.caption("Not restored yet.")
+
+
+def _rst_metrics(rr) -> None:
     qb, qa = rr.quality_before, rr.quality_after
-    def row(name, fb, fa):
-        return {"measurement": name, "original": fb, "restored": fa}
-    rows = [
-        row("Image resolution (px)", f"{rr.original_size[0]} x {rr.original_size[1]}", f"{rr.restored_size[0]} x {rr.restored_size[1]}"),
-        row("Face crop resolution (px)", f"{qb.width} x {qb.height}" if qb else "n/a", f"{qa.width} x {qa.height}" if qa else "n/a"),
-        row("Blur: Laplacian variance (higher = sharper)", _fmt_num(qb.blur_score if qb else None), _fmt_num(qa.blur_score if qa else None)),
-        row("Brightness (0-255)", _fmt_num(qb.brightness if qb else None), _fmt_num(qa.brightness if qa else None)),
-        row("Contrast (grey-level std)", _fmt_num(qb.contrast if qb else None), _fmt_num(qa.contrast if qa else None)),
-        row("Quality category (heuristic)", qb.category if qb else "n/a", qa.category if qa else "n/a"),
+    st.markdown("### Image quality metrics")
+    st.caption("Measured on the face crop by the existing quality module. Values are shown as measured, with no derived improvement score.")
+    def v(q, name, d=1):
+        return _fmt_num(getattr(q, name) if q else None, d)
+    def frac(q, name):
+        x = getattr(q, name) if q else None
+        return None if x is None else x / 255.0
+    cards = [
+        T.metric_card("Blur score (Laplacian variance)", v(qb, "blur_score"), v(qa, "blur_score")),
+        T.metric_card("Brightness (0-255)", v(qb, "brightness"), v(qa, "brightness"), frac(qb, "brightness"), frac(qa, "brightness")),
+        T.metric_card("Contrast (grey-level std)", v(qb, "contrast"), v(qa, "contrast")),
+        T.metric_card("Resolution", f"{rr.original_size[0]} x {rr.original_size[1]}", f"{rr.restored_size[0]} x {rr.restored_size[1]}"),
+        T.metric_card("Processing time", f"{rr.processing_ms:.0f} ms", f"{rr.model_ms:.0f} ms",
+                      before_label="Restoration", after_label="Model inference"),
     ]
-    st.dataframe(rows, hide_index=True)
-    st.caption("A higher blur score means more edge energy. GFPGAN can raise it by generating texture, so it does not "
-               "prove that real detail was recovered.")
-
-    st.markdown("### Processing and resources")
+    cols = st.columns(len(cards))
+    for c, html_ in zip(cols, cards):
+        c.markdown(html_, unsafe_allow_html=True)
+    if qb is not None and qa is not None:
+        st.caption(f"Quality category (heuristic, not validated): original {qb.category}, restored {qa.category}. "
+                   f"Face crop: {qb.width} x {qb.height} px, restored {qa.width} x {qa.height} px. "
+                   "A higher blur score means more edge energy. GFPGAN can raise it by generating texture, so it does "
+                   "not prove that real detail was recovered.")
+    st.markdown("#### Processing and resources")
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Restoration time", f"{rr.processing_ms:.0f} ms")
     m2.metric("Model inference", f"{rr.model_ms:.0f} ms")
@@ -615,9 +676,43 @@ def _render_restoration_results(cmp: "S.RestorationComparison", upload) -> None:
                + (f"Process memory now {rr.memory_rss_mb:.0f} MB. " if rr.memory_rss_mb else "")
                + "Energy use is not measured.")
 
+
+def _rst_recognition_card(title: str, ev, can_grant: bool, advisory: str) -> None:
+    from html import escape
+
+    with st.container(border=True):
+        st.markdown(T.card_open(title) + "</div>", unsafe_allow_html=True)
+        if ev is None:
+            st.info("No recognition result is available for this image.")
+            return
+        dec, os_ = ev.decision, ev.open_set
+        cand = os_.best_candidate
+        if dec.action == ACCEPT and can_grant:
+            ident = escape(str(dec.candidate))
+        elif cand:
+            ident = f"none granted<br><small>closest enrolled: {escape(str(cand))} (not an identification)</small>"
+        else:
+            ident = "none"
+        rows = [
+            ("Decision-engine outcome", T.pill(dec.action)),
+            ("Recognition status", escape(_OPEN_SET_TEXT.get(os_.outcome, str(os_.outcome)))),
+            ("Matched identity", ident),
+            ("Cosine similarity (not a probability)", _num(dec.similarity)),
+            ("Conformal p-value (not P(genuine))", _num(dec.p_value, 4)),
+        ]
+        st.markdown(f"<div class='card'>{T.kv(rows)}</div>", unsafe_allow_html=True)
+        st.caption(advisory)
+        with st.expander("Candidate scores and decision details"):
+            C.candidate_scores(os_)
+            C.decision_card(dec, "Decision", show_trace=False)
+
+
+def _rst_recognition(cmp) -> None:
     st.markdown("### Recognition comparison")
     st.error("Restored facial details are generated by AI and are never proof of identity. Only the decision for the "
              "ORIGINAL image can grant an identity. The restored result is shown for comparison only.")
+    st.caption("Similarity is a cosine score between FaceNet embeddings. A higher similarity is not proof of identity. "
+               "The conformal p-value only says how the score compares with unknown people in the calibration set.")
     if cmp.embedding_similarity is not None:
         st.caption(f"FaceNet similarity between the original and the restored face: {cmp.embedding_similarity:.3f}. "
                    "A low value means restoration changed how the face looks to the recognition model.")
@@ -625,53 +720,139 @@ def _render_restoration_results(cmp: "S.RestorationComparison", upload) -> None:
         st.warning(n)
     r1, r2 = st.columns(2)
     with r1:
-        st.markdown("#### Original image")
-        if cmp.original is not None:
-            C.candidate_scores(cmp.original.open_set)
-            C.decision_card(cmp.original.decision, "Decision (original image)", show_trace=False)
+        _rst_recognition_card("Recognition using original image", cmp.original, True, "")
     with r2:
-        st.markdown("#### Restored image (advisory only)")
-        if cmp.restored is not None:
-            C.candidate_scores(cmp.restored.open_set)
-            C.decision_card(cmp.restored.decision, "Decision (restored image, cannot grant identity)", show_trace=False)
-            st.caption("The decision engine treats the restored image as processed evidence, so it does not use "
-                       "the conformal p-value calibrated on original images and cannot ACCEPT from it.")
-        else:
-            st.info("No recognition result for the restored image.")
+        _rst_recognition_card("Recognition using restored image (advisory)", cmp.restored, False,
+                              "The decision engine treats the restored image as processed evidence, so it does not use "
+                              "the conformal p-value calibrated on original images and cannot ACCEPT from it.")
+
+
+def _render_restoration_results(cmp: "S.RestorationComparison", upload) -> None:
+    """Everything below the comparison cards. Uses only the backend result object."""
+    if cmp.error:
+        st.error(f"Restoration did not succeed: {cmp.error}")
+        return
+    rr = cmp.restoration
+    st.warning(rr.limitation)
+    for n in rr.notes:
+        st.info(n)
+    _rst_metrics(rr)
+    with st.expander("More views and downloads"):
+        side = _side_by_side(upload.rgb, rr.restored)
+        st.image(side, caption="Left: original (resized only for display). Right: AI-restored.", width="stretch")
+        st.download_button("Download side-by-side (PNG)", _png_bytes(side), file_name="comparison.png",
+                           mime="image/png", key="rst_dl_cmp")
+        if rr.original_face is not None and rr.restored_face_crop is not None:
+            f1, f2 = st.columns(2)
+            f1.image(rr.original_face, caption="Original face crop", width=240)
+            f2.image(rr.restored_face_crop, caption="Restored face crop", width=240)
+    _rst_recognition(cmp)
 
 
 def render_restoration() -> None:
     from modules import face_restoration as FR
 
-    st.title("AI Face Restoration")
+    T.page_header("AI Face Restoration", "Intelligent facial image enhancement for improved visual quality and recognition analysis.")
     C.prototype_banner()
-    st.markdown("Uses a pretrained **GFPGAN v1.4** model to improve blurry, low-resolution, noisy or compressed faces. "
-                "The original image is never changed or stored.")
+    st.caption("Uses a pretrained GFPGAN v1.4 model. The original image is never changed or stored. Processing stays on this computer.")
     if not FR.model_available():
         st.error(FR.setup_instructions())
-    file = _uploader("Face image", "rst")
-    _sync_single(file, "rst_upload", dependents=("rst_result", "rst_key"))
+
+    # ---- upload
+    up_col, info_col = st.columns([3, 2])
+    with up_col:
+        file = _rst_uploader()
+        st.caption("Supported formats: JPG, JPEG, PNG. Use a clear photo with one visible face. The file is validated and kept in memory only.")
+    _sync_single(file, "rst_upload", dependents=("rst_result", "rst_key", "rst_detect"))
     if st.session_state.get("rst_upload_error"):
         st.error(f"Upload rejected: {st.session_state['rst_upload_error']}")
     upload = st.session_state.get("rst_upload")
+    with info_col:
+        if upload is None:
+            st.markdown(T.image_frame_empty("No image uploaded yet", 1.3, "&#128247;"), unsafe_allow_html=True)
+        else:
+            from html import escape
+            st.image(upload.rgb, width="stretch")
+            st.markdown("<div class='card'>" + T.kv([
+                ("File", escape(upload.name)), ("Resolution", f"{upload.width} x {upload.height} px"),
+                ("Format", escape(str(upload.image_format))), ("Size", f"{upload.size_bytes / 1024:.0f} KB")]) + "</div>",
+                unsafe_allow_html=True)
     if upload is None:
-        st.caption("Upload a face image to begin.")
+        st.markdown("<div class='card' style='margin-top:1rem'>Upload a face image to begin. The status tracker, "
+                    "before-and-after comparison, quality metrics and recognition cards appear here.</div>", unsafe_allow_html=True)
         C.privacy_footer()
         return
-    st.image(upload.rgb, caption=f"Original preview, {upload.width} x {upload.height} px", width=320)
+
+    # ---- actions
     mode = st.radio("Conformal calibration set", [POOLED, QUALITY], horizontal=True, key="rst_mode",
                     format_func=lambda m: "pooled (all samples)" if m == POOLED else "same quality category only")
     key = (upload.sha256, mode)
-    if st.button("Restore image", key="rst_run", type="primary", disabled=not FR.model_available()):
+    result = st.session_state.get("rst_result")
+    if st.session_state.get("rst_key") != key:
+        result = None
+    already = result is not None and not result.error
+    b1, b2, b3, b4 = st.columns(4)
+    analyze = b1.button("Analyze Image", key="rst_analyze", icon=":material/search:", width="stretch",
+                        help="Detect faces in the uploaded image without restoring it.")
+    run = b2.button("Enhance Image", key="rst_run", type="primary", icon=":material/auto_fix_high:", width="stretch",
+                    disabled=not FR.model_available() or already,
+                    help="Restore the face and compare recognition before and after." if not already
+                    else "This image is already restored. Use Reset to start over.")
+    dl_slot = b3.empty()
+    if b4.button("Reset", key="rst_reset", icon=":material/restart_alt:", width="stretch",
+                 help="Remove the image and all results from memory."):
+        _rst_reset()
+        st.rerun()
+
+    if analyze:
+        with st.spinner("Detecting faces..."):
+            faces, err = S.detect_preview(upload)
+        st.session_state["rst_detect"] = (upload.sha256, len(faces), err)
+    detect = st.session_state.get("rst_detect")
+
+    st.markdown("### Restoration status")
+    steps_slot = st.empty()
+    with steps_slot.container():
+        T.stepper(_rst_steps(upload, result, detect))
+    if analyze:
+        n, err = st.session_state["rst_detect"][1:]
+        if err:
+            st.error(f"Face analysis failed: {err}")
+        elif n == 0:
+            st.warning("No face was detected in this image.")
+        else:
+            st.success(f"{n} face(s) detected.")
+
+    if run:
+        with steps_slot.container():
+            T.stepper(_rst_steps(upload, result, detect, running=True))
         with st.status("Restoring: detect face, assess quality, restore, compare recognition", expanded=False) as box:
             result = S.restoration_comparison(upload, conformal_mode=mode)
             box.update(label="Restoration failed" if result.error else "Restoration complete",
                        state="error" if result.error else "complete")
         st.session_state["rst_result"], st.session_state["rst_key"] = result, key
-    result = st.session_state.get("rst_result")
-    if result is not None and st.session_state.get("rst_key") == key:
+        with steps_slot.container():
+            T.stepper(_rst_steps(upload, result, detect))
+        if result.error:
+            st.error(f"Restoration did not succeed: {result.error}")
+        else:
+            st.success("Restoration completed.")
+
+    ok = result is not None and not result.error
+    if ok:
+        dl_slot.download_button("Download Restored Image", _png_bytes(result.restoration.restored),
+                                file_name="restored_face.png", mime="image/png", key="rst_dl",
+                                icon=":material/download:", width="stretch")
+    else:
+        dl_slot.button("Download Restored Image", key="rst_dl_off", icon=":material/download:", width="stretch",
+                       disabled=True, help="Available after a successful restoration.")
+
+    st.markdown("### Original vs restored")
+    _rst_comparison(upload, result)
+    if result is not None:
         _render_restoration_results(result, upload)
     C.privacy_footer()
+
 
 
 RENDERERS = {
